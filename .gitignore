@@ -1,0 +1,5 @@
+.env
+.streamlit/secrets.toml
+data/campusfest.db
+__pycache__/
+*.pyc
