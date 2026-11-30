@@ -9,6 +9,7 @@ Source tables are de-duplicated on their stable IDs on import, as the dataset's
 from __future__ import annotations
 
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -99,9 +100,23 @@ def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+_BUILD_LOCK = threading.RLock()   # Streamlit serves every session from one process; one build at a time
+IS_SQLITE = ENGINE.url.get_backend_name() == "sqlite"
+
+
 def is_initialised() -> bool:
-    insp = inspect(ENGINE)
-    return all(insp.has_table(t) for t in ("checkins", "tasks", "meta", "plan_2027", "settings", "decision_log"))
+    """True only when a *complete* build is present (tables exist and hold data)."""
+    try:
+        insp = inspect(ENGINE)
+        if not all(insp.has_table(t) for t in ("event", "checkins", "tasks", "meta", "plan_2027", "settings", "decision_log")):
+            return False
+        with ENGINE.connect() as con:
+            n_event = con.execute(text("SELECT COUNT(*) FROM event")).scalar()
+            n_checkins = con.execute(text("SELECT COUNT(*) FROM checkins")).scalar()
+            n_version = con.execute(text("SELECT COUNT(*) FROM meta WHERE key = 'version'")).scalar()
+        return n_event == 1 and (n_checkins or 0) > 0 and n_version == 1
+    except Exception:
+        return False
 
 
 def load_source(path: Path = SOURCE_XLSX) -> tuple[dict[str, pd.DataFrame], dict[str, dict]]:
@@ -121,12 +136,35 @@ def load_source(path: Path = SOURCE_XLSX) -> tuple[dict[str, pd.DataFrame], dict
 
 
 def reset_database() -> dict:
-    """(Re)build every table from the source workbook plus seeded app tables."""
+    """(Re)build every table from the source workbook plus seeded app tables.
+
+    SQLite: build into a temporary file and swap it in atomically, so no session ever
+    reads a half-built database. Postgres: build in place under the same lock.
+    """
+    with _BUILD_LOCK:
+        if IS_SQLITE:
+            tmp = SQLITE_PATH.with_name(SQLITE_PATH.stem + ".building.db")
+            if tmp.exists():
+                tmp.unlink()
+            eng = create_engine(f"sqlite:///{tmp}")
+            report = _write_all(eng)
+            eng.dispose()
+            ENGINE.dispose()
+            try:
+                os.replace(tmp, SQLITE_PATH)
+                ENGINE.dispose()
+                return report
+            except PermissionError:  # Windows: file still open elsewhere; fall back to in-place build
+                tmp.unlink(missing_ok=True)
+        return _write_all(ENGINE)
+
+
+def _write_all(engine) -> dict:
     tables, report = load_source()
     camp = tables["campaigns"]
     camp["status"] = "active"
     camp["notes"] = ""
-    with ENGINE.begin() as con:
+    with engine.begin() as con:
         for name, df in tables.items():
             df.to_sql(name, con, if_exists="replace", index=False)
 
@@ -142,7 +180,7 @@ def reset_database() -> dict:
     meta = pd.DataFrame([{"key": "data_quality", "value": pd.Series(report).to_json()},
                          {"key": "built_at", "value": _now()},
                          {"key": "version", "value": datetime.now().isoformat()}])
-    with ENGINE.begin() as con:
+    with engine.begin() as con:
         plan.to_sql("plan_2027", con, if_exists="replace", index=False)
         settings.to_sql("settings", con, if_exists="replace", index=False)
         tasks.to_sql("tasks", con, if_exists="replace", index=False)
@@ -166,8 +204,11 @@ def _seed_tasks() -> list[dict]:
 
 
 def ensure_db() -> None:
-    if not is_initialised():
-        reset_database()
+    if is_initialised():
+        return
+    with _BUILD_LOCK:
+        if not is_initialised():   # another session may have finished the build while we waited
+            reset_database()
 
 
 # ---------------------------------------------------------------- reads

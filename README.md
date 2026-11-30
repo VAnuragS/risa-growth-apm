@@ -2,7 +2,8 @@
 
 **Risa Labs · Growth APM assignment · [Your Name]**
 
-- **Live app:** [add your Streamlit link]
+- **Live app:** https://risa-campusfest-growth.streamlit.app
+- **Code:** https://github.com/VAnuragS/risa-growth-apm
 - **Strategy deck (3 slides):** [`slides/CampusFest_2027_Growth_Strategy.pdf`](slides/CampusFest_2027_Growth_Strategy.pdf)
 
 The goal is to maximise verified attendance at **CampusFest 2027 in Bengaluru (April 2027)**. The provided CampusFest 2025 attendee dataset is the history the plan learns from. The app is the command center: it measures performance, diagnoses problems, supports decisions, manages execution, and includes an AI copilot that works from the live data.
